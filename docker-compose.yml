@@ -1,0 +1,142 @@
+version: '3.8'
+
+# =============================================================================
+# HONEYPOT INFRASTRUCTURE — Anti-Fingerprinting Edition
+#
+# All monitoring tools (Grafana, Prometheus, exporters) are isolated on an
+# internal-only network with NO external port exposure.
+# All attacker-facing services have custom banners to evade nmap -sV.
+# =============================================================================
+
+services:
+
+  # ───────────────────────────────────────────────────────────────
+  # ATTACKER-FACING SERVICES (exposed to the internet)
+  # ───────────────────────────────────────────────────────────────
+
+  dionaea:
+    image: dinotools/dionaea:latest
+    container_name: dionaea-honeypot
+    ports:
+      - "21:21"       # FTP  — banner: "Microsoft FTP Service"
+      - "443:443"     # HTTPS — standard TLS (no dionaea signature)
+      - "445:445"     # SMB  — banner: "Windows Server 2019"
+      - "1433:1433"   # MSSQL — banner: "SQL Server 2019"
+      - "3306:3306"   # MySQL — banner: "5.7.42-ubuntu"
+    volumes:
+      - ./dionaea/logs/:/opt/dionaea/var/lib/dionaea/
+      - ./dionaea/services/smb.yaml:/opt/dionaea/etc/dionaea/services-enabled/smb.yaml:ro
+      - ./dionaea/services/mssql.yaml:/opt/dionaea/etc/dionaea/services-enabled/mssql.yaml:ro
+      - ./dionaea/services/ftp.yaml:/opt/dionaea/etc/dionaea/services-enabled/ftp.yaml:ro
+    restart: always
+    networks:
+      - honeypot_net
+
+  ubuntu_sandbox:
+    image: ubuntu:22.04
+    container_name: ubuntu_sandbox
+    hostname: srv-prod-app01
+    privileged: true
+    restart: always
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    environment:
+      - DEBIAN_FRONTEND=noninteractive
+    networks:
+      - honeypot_net
+
+  honeypot_ssh:
+    image: cowrie/cowrie:latest
+    container_name: honeypot_ssh
+    restart: always
+    ports:
+      - "22:2222"     # SSH — banner: "OpenSSH_8.9p1 Ubuntu"
+    volumes:
+      - ./cowrie/var:/cowrie/cowrie-git/var
+      - ./cowrie/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+    depends_on:
+      - ubuntu_sandbox
+    networks:
+      - honeypot_net
+
+  # Nginx reverse proxy — strips honeypot headers, serves fake IIS pages
+  nginx_proxy:
+    image: openresty/openresty:alpine
+    container_name: nginx_proxy
+    restart: always
+    ports:
+      - "80:80"       # Fake IIS default page
+      - "8080:8080"   # Fake corporate employee login portal
+    volumes:
+      - ./nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ./nginx/html:/usr/share/nginx/html:ro
+      - nginx-logs:/var/log/nginx
+    networks:
+      - honeypot_net
+
+  # ───────────────────────────────────────────────────────────────
+  # INTERNAL-ONLY SERVICES (invisible to attackers)
+  # No 'ports:' = no external exposure. Access via localhost or
+  # SSH tunnel: ssh -L 3000:localhost:3000 user@<server-ip>
+  # ───────────────────────────────────────────────────────────────
+
+  dashboard_grafana:
+    image: grafana/grafana:latest
+    container_name: dashboard_grafana
+    restart: always
+    # NO external ports — only accessible via SSH tunnel:
+    # ssh -L 3000:localhost:3000 user@<server-ip>
+    expose:
+      - "3000"
+    volumes:
+      - grafana-storage:/var/lib/grafana
+    networks:
+      - honeypot_internal
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: always
+    # NO external ports — only accessible within internal network
+    expose:
+      - "9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - honeypot_internal
+
+  mysqld-exporter:
+    image: prom/mysqld-exporter:v0.15.1
+    container_name: mysqld_exporter
+    environment:
+      DATA_SOURCE_NAME: "${DB_USER}:${DB_PASSWORD}@host.docker.internal:${DB_PORT}/${DB_NAME}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # NO external ports — only accessible within internal network
+    expose:
+      - "9104"
+    restart: always
+    networks:
+      - honeypot_internal
+
+# =============================================================================
+# VOLUMES
+# =============================================================================
+volumes:
+  grafana-storage:
+  nginx-logs:
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+networks:
+  # Attacker-facing network — services here have external port mappings
+  honeypot_net:
+    driver: bridge
+
+  # Internal-only network — NO external access possible
+  # Grafana, Prometheus, exporters live here exclusively
+  honeypot_internal:
+    driver: bridge
+    internal: true    # <-- This flag blocks ALL external connectivity
